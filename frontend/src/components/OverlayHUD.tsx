@@ -71,6 +71,8 @@ interface DrawerHotkey {
   vk: number;
   mods: number;
   label: string;
+  /** True when the key is owned by the compositor (Linux/Hyprland `bind`), so it cannot be rebound here. */
+  external?: boolean;
 }
 
 interface HotkeyResult {
@@ -163,6 +165,7 @@ function verdictStyle(verdict: OverlayComparisonResult["verdict"]): {
 export default function OverlayHUD() {
   const [isNative, setIsNative] = useState(false);
   const [drawerKey, setDrawerKey] = useState<string>('"');
+  const [drawerKeyExternal, setDrawerKeyExternal] = useState(false);
   const [isCapturingKey, setIsCapturingKey] = useState(false);
   const [mode, setModeState] = useState<OverlayMode>("mini");
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("compare");
@@ -251,7 +254,11 @@ export default function OverlayHUD() {
     const load = () => {
       getBridge()
         ?.get_hotkey?.()
-        .then((res) => res?.hotkey?.label && setDrawerKey(res.hotkey.label))
+        .then((res) => {
+          if (!res?.hotkey?.label) return;
+          setDrawerKey(res.hotkey.label);
+          setDrawerKeyExternal(Boolean(res.hotkey.external));
+        })
         .catch(() => {});
     };
     load();
@@ -1670,7 +1677,19 @@ export default function OverlayHUD() {
               />
             </div>
 
-            {isNative && (
+            {isNative && drawerKeyExternal && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#d6c9bf]">Drawer key</span>
+                <span
+                  className="font-mono text-[10.5px] text-[#b29e98]"
+                  title="Global hotkeys are compositor binds on Wayland: bind a key to POST /api/overlay/toggle (see docs/linux.md)."
+                >
+                  Hyprland bind (docs/linux.md)
+                </span>
+              </div>
+            )}
+
+            {isNative && !drawerKeyExternal && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[#d6c9bf]">Drawer key</span>
                 <div className="flex items-center gap-1.5">

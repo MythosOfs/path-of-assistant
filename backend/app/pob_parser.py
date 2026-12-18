@@ -778,6 +778,31 @@ def _get_windows_documents_dirs() -> list[Path]:
     return dirs
 
 
+def _linux_pob2_builds_dirs() -> list[Path]:
+    """PoB2 build folders on Linux: Proton prefixes of PoE 2 (Steam app 2694490), XDG data dir and ~/Documents."""
+    if sys.platform == "win32":
+        return []
+    home = Path.home()
+    dirs: list[Path] = []
+    try:
+        from app.client_log import _discover_steam_libraries
+
+        libraries = _discover_steam_libraries()
+    except Exception:
+        libraries = []
+    for lib in libraries:
+        docs = lib / "steamapps" / "compatdata" / "2694490" / "pfx" / "drive_c" / "users" / "steamuser" / "Documents"
+        dirs.append(docs / "Path of Building (PoE2)" / "Builds")
+        dirs.append(docs / "Path of Building Community (PoE2)" / "Builds")
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME", "").strip() or home / ".local/share")
+    for base in (xdg_data, home / ".local/share"):
+        dirs.append(base / "Path of Building (PoE2)" / "Builds")
+        dirs.append(base / "Path of Building Community (PoE2)" / "Builds")
+    dirs.append(home / "Documents" / "Path of Building (PoE2)" / "Builds")
+    dirs.append(home / "Documents" / "Path of Building Community (PoE2)" / "Builds")
+    return dirs
+
+
 BUILD_XML_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "pob_builds"
 
 
@@ -854,6 +879,9 @@ def find_local_pob2_builds() -> list[dict[str, Any]]:
         candidate_dirs.append(docs_dir / "Path of Building (PoE2)" / "Builds")
         candidate_dirs.append(docs_dir / "Path of Building Community (PoE2)" / "Builds")
 
+    # Linux: Proton prefixes of PoE 2 + native PoB2 data dirs
+    candidate_dirs.extend(_linux_pob2_builds_dirs())
+
     # Standard fallbacks (English Windows, macOS, Linux, OneDrive, AppData)
     base_homes = [home]
     userprofile = os.environ.get("USERPROFILE")
@@ -898,7 +926,7 @@ async def import_local_pob2_xml(file_path: str | None = None) -> dict[str, Any]:
     local_builds = find_local_pob2_builds()
     if not local_builds:
         raise ValueError(
-            "No saved builds found in Documents\\Path of Building (PoE2)\\Builds. "
+            "No saved builds found in the Path of Building (PoE2) Builds folder (set POB2_BUILDS_DIR to override). "
             "Import your character in Path of Building 2 and press Ctrl+S to save it first."
         )
 

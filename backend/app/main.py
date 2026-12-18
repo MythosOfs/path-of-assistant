@@ -4,14 +4,16 @@ import asyncio
 import ctypes
 import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +26,7 @@ from app.item_compare import compare_item_against_build
 from app.item_parser import parse_poe2_items
 from app.item_translate import is_english_item, translate_item_offline, translate_item_to_english
 from app.mobalytics_parser import fetch_and_parse_mobalytics_build
+from app.overlay_runtime import REPO_ROOT, running_overlay_pid
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
 from app.pob_engine import pob_engine
@@ -165,6 +168,21 @@ class OverlayConfigRequest(BaseModel):
 class OverlayCommandRequest(BaseModel):
     command: Literal["toggle_drawer", "open_compare", "open_chat", "open_build", "collapse", "toggle_click_through"]
     payload: dict | None = None
+
+
+class OverlayClickThroughRequest(BaseModel):
+    enabled: bool | None = None  # None = toggle
+
+
+class OverlayNativeStatusRequest(BaseModel):
+    """Heartbeat the native Linux overlay posts about itself."""
+
+    pid: int | None = None
+    visible: bool | None = None
+    mode: str | None = None
+    click_through: bool | None = None
+    opacity: float | None = None
+    backend: str | None = None  # "layer-shell" | "gtk-window" | ...
 
 
 @app.get("/api/health")
@@ -702,19 +720,144 @@ def _find_running_overlay_hwnd() -> int:
         return 0
 
 
+_native_overlay_status: dict = {}
+_native_overlay_status_at: float = 0.0
+NATIVE_STATUS_STALE_SECONDS = 15.0
+
+
+def _publish_native_command(command: str, payload: dict | None = None) -> dict:
+    """Push a control command to the running native (Linux) overlay over the SSE hub."""
+    return overlay_hub.publish("overlay_native_command", {"command": command, "payload": payload or {}})
+
+
+def _native_overlay_snapshot() -> dict:
+    pid = running_overlay_pid()
+    age = time.monotonic() - _native_overlay_status_at if _native_overlay_status_at else None
+    reported = dict(_native_overlay_status) if age is not None and age < NATIVE_STATUS_STALE_SECONDS else {}
+    return {
+        "platform": sys.platform,
+        "supported": sys.platform.startswith("linux"),
+        "running": pid is not None,
+        "pid": pid,
+        "status": reported,
+    }
+
+
+def _native_control(command: str, payload: dict | None = None) -> dict:
+    if not sys.platform.startswith("linux"):
+        raise HTTPException(status_code=400, detail="Native overlay control is only available on Linux.")
+    snapshot = _native_overlay_snapshot()
+    if not snapshot["running"]:
+        return {"ok": False, "running": False, "detail": "Overlay is not running. POST /api/overlay/launch first."}
+    _publish_native_command(command, payload)
+    return {"ok": True, "running": True, "command": command}
+
+
+@app.get("/api/overlay/status")
+async def overlay_status_endpoint():
+    """Is the native overlay running, and what does it report about itself (visible / mode / click-through)?"""
+    return _native_overlay_snapshot()
+
+
+@app.post("/api/overlay/status")
+async def overlay_status_report_endpoint(req: OverlayNativeStatusRequest):
+    """Heartbeat from the native overlay process (loopback use only)."""
+    global _native_overlay_status, _native_overlay_status_at
+    _native_overlay_status = req.model_dump(exclude_none=True)
+    _native_overlay_status_at = time.monotonic()
+    return {"ok": True}
+
+
+@app.post("/api/overlay/toggle")
+async def overlay_toggle_endpoint(target: Literal["drawer", "visibility"] = Query(default="drawer")):
+    """Hotkey target: toggle the drawer (default) or the overlay's visibility. Bind it with a Hyprland `bind`."""
+    return _native_control("toggle_drawer" if target == "drawer" else "toggle_visible")
+
+
+@app.post("/api/overlay/show")
+async def overlay_show_endpoint():
+    return _native_control("show")
+
+
+@app.post("/api/overlay/hide")
+async def overlay_hide_endpoint():
+    return _native_control("hide")
+
+
+@app.post("/api/overlay/click-through")
+async def overlay_click_through_endpoint(req: OverlayClickThroughRequest | None = None):
+    """Set (`{"enabled": true|false}`) or toggle (no body) click-through on the native overlay."""
+    enabled = req.enabled if req else None
+    return _native_control("click_through", {"enabled": enabled})
+
+
+def _launch_native_linux_overlay(port: int) -> subprocess.Popen:
+    launcher = REPO_ROOT / "launch_overlay.sh"
+    env = dict(os.environ)
+    if launcher.is_file():
+        cmd = ["bash", str(launcher), "--port", str(port)]
+    else:
+        script = REPO_ROOT / "backend" / "overlay_app.py"
+        if not script.is_file():
+            raise HTTPException(status_code=404, detail="overlay_app.py not found.")
+        preload = "/usr/lib/libgtk-layer-shell.so"
+        if os.path.isfile(preload):
+            env["LD_PRELOAD"] = f"{preload}:{env['LD_PRELOAD']}" if env.get("LD_PRELOAD") else preload
+        cmd = [sys.executable, str(script), "--port", str(port)]
+    return subprocess.Popen(
+        cmd,
+        cwd=str(REPO_ROOT / "backend"),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
 @app.post("/api/overlay/launch")
-async def overlay_launch_endpoint():
-    """Launch the native Windows WebView2 In-Game Overlay from the main workspace (idempotent)."""
-    if sys.platform != "win32":
+async def overlay_launch_endpoint(request: Request):
+    """Launch the native In-Game Overlay (Windows WebView2 / Linux GTK layer-shell) from the workspace (idempotent)."""
+    global _overlay_proc
+    is_linux = sys.platform.startswith("linux")
+    if sys.platform != "win32" and not is_linux:
         raise HTTPException(
             status_code=400,
-            detail="Native In-Game Overlay is currently supported on Windows.",
+            detail="Native In-Game Overlay is supported on Windows and Linux.",
         )
 
-    global _overlay_proc
     key = _overlay_drawer_key_label()
     # Boot PoB2's calc engine now so the first in-game Ctrl+C compare is instant
     pob_engine.warm_up()
+
+    if is_linux:
+        port = request.url.port or 8765
+        existing_pid = running_overlay_pid()
+        if existing_pid or (_overlay_proc is not None and _overlay_proc.poll() is None):
+            if existing_pid:
+                _publish_native_command("show")
+            return {
+                "launched": False,
+                "already_running": True,
+                "pid": existing_pid,
+                "hotkey": "Bind",
+                "message": "In-Game Overlay is already running. Bind a Hyprland key to /api/overlay/toggle (docs/linux.md).",
+            }
+        try:
+            proc = _overlay_proc = _launch_native_linux_overlay(port)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("Failed to launch In-Game Overlay")
+            raise HTTPException(status_code=500, detail=f"Failed to launch overlay: {exc}")
+        return {
+            "launched": True,
+            "already_running": False,
+            "pid": proc.pid,
+            "hotkey": "Bind",
+            "message": "In-Game Overlay launched! Toggle it with your Hyprland bind (docs/linux.md).",
+        }
+
     existing_hwnd = _find_running_overlay_hwnd()
     if not existing_hwnd and _overlay_proc is not None and _overlay_proc.poll() is None:
         return {

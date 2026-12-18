@@ -67,7 +67,11 @@ A frameless, always-on-top window that sits over Path of Exile 2 and talks to th
 - **Zone & level:** read from PoE 2's `logs/Client.txt` (auto-detected for Steam and standalone installs, or set the path in **Build & HUD**, or `POE2_CLIENT_TXT` in `backend/.env`).
 - **ToS-safe by design:** it never reads game memory, injects anything, modifies game files or sends input to the game. It only reads the item text you copy and the game's own log file.
 - **Requirements:** Windows 10/11, PoE 2 in **Windowed Fullscreen** or **Windowed** mode (an always-on-top window cannot show over exclusive Fullscreen), and the Microsoft Edge WebView2 runtime (preinstalled on Windows 11). `pywebview` is installed with `backend/requirements.txt`.
-- **On macOS/Linux** the overlay page still works in a browser at `http://127.0.0.1:8765/overlay` (manual item paste and Quick AI), without the on-top window, hotkey or clipboard watcher.
+- **On macOS** the overlay page still works in a browser at `http://127.0.0.1:8765/overlay` (manual item paste and Quick AI), without the on-top window, hotkey or clipboard watcher.
+
+### Linux / Wayland (Hyprland)
+
+A native overlay for Linux is included: GTK3 + WebKit2GTK + `gtk-layer-shell` (a real click-through overlay layer above fullscreen games), clipboard auto-compare via `wl-paste` and PoE 2 window detection via `hyprctl`. Start it with `./launch_overlay.sh`; global hotkeys are Hyprland `bind`s that call the local control endpoints (`/api/overlay/toggle`, `/show`, `/hide`, `/click-through`). Like the Windows overlay it is read-only: no input injection, no game memory, no game files. Setup, dependencies and copy-paste Hyprland snippets: **[docs/linux.md](docs/linux.md)**.
 
 ---
 

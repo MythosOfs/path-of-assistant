@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,30 +40,69 @@ STEAM_LIBRARY_PATH_RE = re.compile(r'"path"\s+"([^"]+)"')
 INITIAL_TAIL_BYTES = 256 * 1024  # Read only last 256 KB on startup (fast even for 500 MB logs)
 
 
+def _linux_steam_roots() -> list[Path]:
+    """Default Steam install roots on Linux (native, legacy symlinks, Debian layout, Flatpak)."""
+    home = Path.home()
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME", "").strip() or home / ".local/share")
+    return [
+        xdg_data / "Steam",
+        home / ".local/share/Steam",
+        home / ".steam/steam",
+        home / ".steam/root",
+        home / ".steam/debian-installation",
+        home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ]
+
+
+def _parse_library_paths(text: str) -> list[Path]:
+    paths: list[Path] = []
+    for raw_path in STEAM_LIBRARY_PATH_RE.findall(text):
+        # VDF escapes backslashes (C:\\Games -> C:\Games); POSIX paths are unaffected.
+        paths.append(Path(raw_path.replace("\\\\", "\\")))
+    return paths
+
+
 def _discover_steam_libraries() -> list[Path]:
-    """Read Steam libraryfolders.vdf to locate custom Steam library drives on Windows."""
+    """Read Steam libraryfolders.vdf to locate custom Steam library folders (Windows drives, Linux mounts).
+
+    On Linux every default Steam root is also returned as a library itself, so a missing or unreadable
+    vdf still finds the standard install.
+    """
     candidates = [
         Path(r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf"),
         Path(r"C:\Program Files\Steam\steamapps\libraryfolders.vdf"),
-        Path.home() / ".local/share/Steam/steamapps/libraryfolders.vdf",
-        Path.home() / ".steam/steam/steamapps/libraryfolders.vdf",
     ]
+    linux_roots: list[Path] = []
+    if sys.platform != "win32":
+        linux_roots = _linux_steam_roots()
+        for root in linux_roots:
+            candidates.append(root / "steamapps" / "libraryfolders.vdf")
+            candidates.append(root / "config" / "libraryfolders.vdf")
+
     roots: list[Path] = []
     seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        key = str(p) if sys.platform != "win32" else str(p).lower()
+        if key not in seen:
+            seen.add(key)
+            roots.append(p)
+
     for vdf in candidates:
-        if not vdf.is_file():
-            continue
         try:
+            if not vdf.is_file():
+                continue
             text = vdf.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        for raw_path in STEAM_LIBRARY_PATH_RE.findall(text):
-            cleaned = raw_path.replace("\\\\", "\\")
-            p = Path(cleaned)
-            key = str(p).lower()
-            if key not in seen:
-                seen.add(key)
-                roots.append(p)
+        for p in _parse_library_paths(text):
+            _add(p)
+    for root in linux_roots:
+        try:
+            if root.is_dir():
+                _add(root)
+        except OSError:
+            continue
     return roots
 
 
@@ -98,15 +138,14 @@ def detect_client_txt_path(configured_path: str = "") -> Path | None:
             ]
         )
 
-    # 3. Proton / Linux Steam fallback
-    candidates.append(
-        Path.home() / ".local/share/Steam/steamapps/common/Path of Exile 2/logs/Client.txt"
-    )
+    # 3. Proton / Linux Steam fallback (Client.txt lives in the game install dir, not in the Wine prefix)
+    for steam_root in _linux_steam_roots():
+        candidates.append(steam_root / "steamapps/common/Path of Exile 2/logs/Client.txt")
 
     found: list[Path] = []
     seen: set[str] = set()
     for p in candidates:
-        key = str(p).lower()
+        key = str(p).lower() if sys.platform == "win32" else str(p)
         if key in seen:
             continue
         seen.add(key)

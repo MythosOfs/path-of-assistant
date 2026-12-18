@@ -10,6 +10,8 @@
 
 Run directly:
     python backend/overlay_app.py
+
+On Linux this entry point hands over to backend/overlay_linux.py (see docs/linux.md).
 """
 from __future__ import annotations
 
@@ -1054,6 +1056,12 @@ class OverlayBridge:
 
 
 def main() -> None:
+    if sys.platform.startswith("linux"):
+        # Native Linux/Wayland overlay (GTK3 + WebKit2GTK + gtk-layer-shell); the Windows path below is untouched.
+        from overlay_linux import main as linux_main
+
+        sys.exit(linux_main())
+
     parser = argparse.ArgumentParser(description="Path of Assistant — ToS-Safe PoE 2 In-Game Overlay")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     parser.add_argument("--mode", choices=tuple(MODE_GEOMETRY.keys()), default="mini")

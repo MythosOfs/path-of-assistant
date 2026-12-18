@@ -252,6 +252,14 @@ cd backend
 ```
 Then open `http://127.0.0.1:8765` in your browser.
 
+### Linux (Arch / CachyOS, Hyprland / Wayland)
+```bash
+./launch_app.sh        # backend + app window (creates .venv with --system-site-packages via uv)
+./launch_overlay.sh    # native layer-shell overlay (sets LD_PRELOAD for gtk-layer-shell)
+./stop_app.sh          # stop overlay + backend
+```
+System packages, overlay modes and Hyprland keybinds are described in [docs/linux.md](docs/linux.md).
+
 ---
 
 ## 6. Final Verification Checklist

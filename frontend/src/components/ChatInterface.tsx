@@ -563,7 +563,8 @@ export default function ChatInterface() {
     setMobaError(null);
     try {
       const res = await launchInGameOverlay();
-      setOverlayStatus(res.already_running ? 'Overlay active (")' : 'Overlay launched (")');
+      const keyHint = res.hotkey ?? '"';
+      setOverlayStatus(res.already_running ? `Overlay active (${keyHint})` : `Overlay launched (${keyHint})`);
       window.setTimeout(() => {
         setOverlayStatus(null);
       }, 4000);

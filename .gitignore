@@ -37,3 +37,6 @@ Thumbs.db
 promo/
 backend/data/item_translations.json
 backend/data/trade_price_state.*
+
+# Linux runtime state (PID files, logs)
+.run/

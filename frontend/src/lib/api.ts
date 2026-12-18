@@ -586,6 +586,7 @@ export async function launchInGameOverlay(): Promise<{
   launched: boolean;
   already_running: boolean;
   message: string;
+  hotkey?: string;
 }> {
   const res = await fetch(`${API_BASE}/api/overlay/launch`, {
     method: "POST",
