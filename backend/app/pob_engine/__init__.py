@@ -2,7 +2,7 @@
 
 ``PobEngine`` keeps one ``worker.py`` process alive with PoB2 booted and the
 current build loaded, so a Ctrl+C compare costs a few milliseconds. When PoB2
-is not installed (or not on Windows) every call returns ``None`` and the
+is not installed (Windows install or a Linux data checkout) every call returns ``None`` and the
 overlay falls back to its weapon-only comparison.
 """
 
@@ -13,12 +13,15 @@ import json
 import logging
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from .worker import pob2_layout
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +44,65 @@ def _configured_install_dir() -> str:
         return ""
 
 
+POB2_STEAM_APP_ID = "2694490"
+POB2_PROTON_SUBDIRS = (
+    "Path of Building Community (PoE2)",
+    "Path of Building (PoE2)",
+)
+
+
+def _steam_library_roots(steam: Path) -> list[Path]:
+    roots = [steam]
+    vdf = steam / "steamapps" / "libraryfolders.vdf"
+    try:
+        text = vdf.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return roots
+    for match in re.finditer(r'"path"\s+"([^"]+)"', text):
+        path = Path(match.group(1).replace("\\\\", "\\"))
+        if path not in roots:
+            roots.append(path)
+    return roots
+
+
+def _linux_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    for custom in (
+        os.environ.get("POB2_PATH", "").strip(),
+        os.environ.get("POB2_INSTALL_DIR", "").strip(),
+        _configured_install_dir(),
+    ):
+        if custom:
+            candidates.append(Path(custom).expanduser())
+    home = Path.home()
+    data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
+    candidates += [
+        data / "path-of-assistant" / "pob2",
+        data / "PathOfBuilding-PoE2",
+        data / "Path of Building (PoE2)",
+        Path("/opt/PathOfBuilding-PoE2"),
+    ]
+    for steam in (data / "Steam", home / ".steam" / "steam"):
+        for root in _steam_library_roots(steam):
+            roaming = root / "steamapps" / "compatdata" / POB2_STEAM_APP_ID / "pfx" / "drive_c"
+            roaming = roaming / "users" / "steamuser" / "AppData" / "Roaming"
+            candidates += [roaming / sub for sub in POB2_PROTON_SUBDIRS]
+    return candidates
+
+
 def find_pob2_install() -> Path | None:
-    """Locate a Path of Building 2 install that ships its LuaJIT runtime."""
+    """Locate Path of Building 2: a Windows install (with its ``lua51.dll``) or, on Linux, a data folder.
+
+    On Linux the LuaJIT comes from the system, so only PoB2's own Lua sources are needed, either the flat
+    install layout or a git checkout of PathOfBuilding-PoE2 (``src/Launch.lua`` + ``runtime/lua``).
+    """
     if sys.platform != "win32":
+        for path in _linux_candidates():
+            try:
+                if pob2_layout(path) is not None:
+                    return path
+            except OSError:
+                continue
         return None
     candidates: list[Path] = []
     for custom in (_configured_install_dir(), os.environ.get("POB2_INSTALL_DIR", "").strip()):
