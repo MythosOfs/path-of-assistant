@@ -175,13 +175,10 @@ class FakeWindow:
     def hide(self):
         self.calls.append(("hide",))
 
-    def set_opacity(self, v):
-        self.calls.append(("opacity", v))
-
     def set_click_through(self, v):
         self.calls.append(("click_through", v))
 
-    def set_keyboard_interactive(self, v):
+    def set_keyboard_mode(self, v):
         self.calls.append(("keyboard", v))
 
     def run_js(self, js, callback=None):
@@ -236,11 +233,37 @@ def test_default_geometry_matches_windows_layout():
 
 def test_set_mode_places_window_and_toggles_keyboard(tmp_path):
     c, win, _ = make_controller(tmp_path)
-    assert c.set_mode("drawer")["mode"] == "drawer"
+    assert c.set_mode("drawer", activate=True)["mode"] == "drawer"
     assert win.last("place") == ("place", 1458, 12, 450, 660)
     assert win.last("click_through") == ("click_through", False)
-    assert win.last("keyboard") == ("keyboard", True)  # interactive -> ON_DEMAND
+    assert win.last("keyboard") == ("keyboard", "exclusive")
     assert c.set_mode("bogus")["mode"] == "mini"
+    assert win.last("keyboard") == ("keyboard", "none")
+
+
+def test_only_an_opened_drawer_takes_the_keyboard(tmp_path):
+    """Regression: with ON_DEMAND a focused fullscreen XWayland game kept the pointer, so no click reached the HUD;
+    the mini bar and the Ctrl+C compare card must never take the game's keys."""
+    c, win, _ = make_controller(tmp_path, clipboard=ITEM)
+    c.set_mode("mini")
+    assert win.last("keyboard") == ("keyboard", "none")
+    c.handle_clipboard_change()
+    assert c._mode == "compare" and win.last("keyboard") == ("keyboard", "none")
+    c.toggle_drawer()  # Super+O / POST /api/overlay/toggle
+    assert c._mode == "drawer" and win.last("keyboard") == ("keyboard", "exclusive")
+    # frontend setMode echo + SSE echo of the same command keep the grab
+    ol.LinuxOverlayBridge(c).call("set_mode", ["drawer"])
+    c.set_mode("drawer")
+    assert win.last("keyboard") == ("keyboard", "exclusive")
+    assert c.get_status()["keyboard"] == "exclusive"
+    c.hide()
+    assert c.keyboard_mode() == "none"
+    c.show()
+    assert c.keyboard_mode() == "exclusive"
+    ol.LinuxOverlayBridge(c).call("set_mode", ["mini"])  # Esc / minimise in the page
+    assert win.last("keyboard") == ("keyboard", "none")
+    c.set_mode("compare")  # a later popup does not inherit the old grab
+    assert win.last("keyboard") == ("keyboard", "none")
 
 
 def test_click_through_forces_mini_passive_keyboard_and_empty_region(tmp_path):
@@ -249,10 +272,10 @@ def test_click_through_forces_mini_passive_keyboard_and_empty_region(tmp_path):
     res = c.set_click_through(True)
     assert res == {"click_through": True, "mode": "mini"}
     assert win.last("click_through") == ("click_through", True)
-    assert win.last("keyboard") == ("keyboard", False)  # passive -> KeyboardMode.NONE
+    assert win.last("keyboard") == ("keyboard", "none")
     c.set_click_through(False)
     assert win.last("click_through") == ("click_through", False)
-    assert win.last("keyboard") == ("keyboard", True)
+    assert win.last("keyboard") == ("keyboard", "none")  # unlocking the mini bar must not steal game keys
 
 
 def test_expanding_unlocks_click_through_and_tells_server(tmp_path):
@@ -271,7 +294,8 @@ def test_opacity_is_clamped(tmp_path):
     assert c.set_opacity(0.1)["opacity"] == ol.OPACITY_MIN
     assert c.set_opacity(5)["opacity"] == 1.0
     assert c.set_opacity("junk")["opacity"] == 0.94
-    assert win.last("opacity") == ("opacity", 0.94)
+    # Regression: window opacity < 1 made WebKitGTK drop everything outside the repainted rect.
+    assert not [call for call in win.calls if call[0] == "opacity"]
 
 
 def test_visibility_commands(tmp_path):
@@ -383,7 +407,7 @@ def test_mapped_reapplies_input_state(tmp_path):
     c._click_through = True
     c.on_window_mapped()
     assert win.last("click_through") == ("click_through", True)
-    assert win.last("keyboard") == ("keyboard", False)
+    assert win.last("keyboard") == ("keyboard", "none")
     assert win.last("place")
 
 

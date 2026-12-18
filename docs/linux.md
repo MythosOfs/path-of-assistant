@@ -36,7 +36,7 @@ You can also click **Overlay** in the web app: on Linux `POST /api/overlay/launc
 
 | Mode | When | What you get |
 | --- | --- | --- |
-| `layer-shell` (default) | Hyprland / Sway / other wlroots compositors | `OVERLAY` layer surface (above fullscreen + borderless PoE 2), namespace `path-of-assistant-overlay`, real click-through (empty input region), no keyboard focus while passive (`KeyboardMode.NONE`), on-demand focus while interactive |
+| `layer-shell` (default) | Hyprland / Sway / other wlroots compositors | `OVERLAY` layer surface (above fullscreen + borderless PoE 2), namespace `path-of-assistant-overlay`, real click-through (empty input region), keyboard focus only while a drawer you opened is up (see below) |
 | plain GTK window | `GtkLayerShell.is_supported()` is false (X11, GNOME, ...) | frameless always-on-top GTK/WebKit window |
 | `browser` | `./launch_overlay.sh --browser` or `POA_OVERLAY_MODE=browser` | Chromium `--app=http://127.0.0.1:8765/overlay` (or `xdg-open`); clipboard auto-compare still works |
 
@@ -49,6 +49,27 @@ Useful flags: `--port N`, `--mode mini|compare|drawer`, `--monitor N`, `--debug`
 prints `SMOKE_RESULT {...}` and exits 0 on success), `POA_OVERLAY_DEBUG=1` for verbose logs.
 
 Drag the HUD by its header; the spot is remembered per mode family (same as on Windows).
+
+### Focus over a fullscreen game
+
+A fullscreen Proton game confines the pointer while it has keyboard focus (Wine clips the cursor), and Hyprland then
+keeps every click on the game, even over an overlay layer. So:
+
+* The drawer opened with the bind (or a HUD button) takes the keyboard exclusively. That releases the pointer, all of
+  the drawer is clickable and you can type into it. A click outside goes to the game, but the drawer stays open and
+  keeps the keyboard until `Esc`, the bind again, or the minimise button; then the game has keyboard and mouse back.
+* The mini bar and the Ctrl+C compare card never take the keyboard, so the game keeps its keys and the next Ctrl+C
+  still reaches it. While the game still confines the pointer (before the drawer was opened once), clicks on them
+  go to the game: use the bind.
+* The HUD is drawn opaque. WebKitGTK in software mode dropped everything outside the repainted area of a transparent
+  view (hover or click made the rest of the HUD vanish), so the opacity slider has no effect on Linux.
+
+### End-to-end test
+
+`scripts/linux/e2e_virtual_hyprland.py` runs the real backend and overlay (port 18766) over a fake fullscreen XWayland
+game in a private headless Hyprland and drives them with virtual pointer/keyboard input. It never touches your
+session. Needs `hyprland`, `mutter`, `xorg-xwayland`, `grim`, `wl-clipboard`, `python-xlib`, `python-pillow`, and a
+built `frontend/out`. Exit code 0 = all scenarios passed; screenshots land in `../poa-e2e-screenshots/`.
 
 ## Hotkeys = Hyprland binds
 

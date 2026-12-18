@@ -56,6 +56,7 @@ REEXEC_ENV = "POA_LAYER_SHELL_REEXEC"
 MODE_ENV = "POA_OVERLAY_MODE"
 DEFAULT_PORT = 8765
 HEARTBEAT_SECONDS = 5.0
+HUD_BACKGROUND_RGB = (0x0B / 255, 0x06 / 255, 0x07 / 255)  # the HUD's own #0b0607
 OPACITY_MIN = 0.35
 
 # Window recognition (class / initialClass / title). Match is case-insensitive.
@@ -384,8 +385,8 @@ def bridge_user_script(methods: tuple[str, ...] = BRIDGE_METHODS) -> str:
 # Controller (GTK-agnostic; talks to a window object)
 # --------------------------------------------------------------------------------------------------------------
 class LinuxOverlayController:
-    """Overlay state + behaviour. `window` implements: show, hide, place, set_opacity, set_click_through,
-    set_keyboard_interactive, run_js, work_area, quit (see GtkOverlayWindow)."""
+    """Overlay state + behaviour. `window` implements: show, hide, place, set_click_through,
+    set_keyboard_mode, run_js, work_area, quit (see GtkOverlayWindow)."""
 
     def __init__(
         self,
@@ -412,6 +413,7 @@ class LinuxOverlayController:
         self._visible = True
         self._hidden_by_focus = False
         self._click_through = False
+        self._focus_grabbed = False
         self._opacity = 0.94
         self._auto_compare_clipboard = True
         self._auto_hide_outside_poe2 = False
@@ -452,10 +454,17 @@ class LinuxOverlayController:
     def _apply_input_state(self) -> None:
         if self.window is None:
             return
-        passive = self._click_through
-        self.window.set_click_through(passive)
-        self.window.set_keyboard_interactive(not passive)
-        self.window.set_opacity(self._opacity)
+        self.window.set_click_through(self._click_through)
+        self.window.set_keyboard_mode(self.keyboard_mode())
+
+    def keyboard_mode(self) -> str:
+        """A drawer the user opened takes the keyboard EXCLUSIVEly. That is also what lifts the pointer confinement a
+        focused fullscreen XWayland game (Wine) holds: without it every click on the HUD lands in the game. Everything
+        else (mini bar, the Ctrl+C compare card, hidden or click-through) takes no keyboard, so the game keeps its keys
+        and the next Ctrl+C still reaches it."""
+        if self._focus_grabbed and self._visible and not self._hidden_by_focus and not self._click_through:
+            return "exclusive"
+        return "none"
 
     def on_window_mapped(self) -> None:
         """Called by the window each time it is (re)mapped: layer-shell resets input region / keyboard mode."""
@@ -470,6 +479,8 @@ class LinuxOverlayController:
         unlocked = False
         with self._lock:
             self._mode = mode
+            # Echoes of the same mode (frontend setMode, SSE) keep the grab; collapsing always releases it.
+            self._focus_grabbed = mode != "mini" and (activate or self._focus_grabbed)
             if mode != "mini" and self._click_through:  # expanding auto-unlocks click-through
                 self._click_through = False
                 unlocked = True
@@ -487,8 +498,6 @@ class LinuxOverlayController:
     def set_opacity(self, opacity: float) -> dict[str, Any]:
         with self._lock:
             self._opacity = clamp_opacity(opacity)
-        if self.window is not None:
-            self.window.set_opacity(self._opacity)
         return {"opacity": self._opacity}
 
     def set_click_through(self, enabled: bool) -> dict[str, Any]:
@@ -497,6 +506,7 @@ class LinuxOverlayController:
             self._click_through = bool(enabled)
             if self._click_through and self._mode != "mini":
                 self._mode = "mini"
+                self._focus_grabbed = False
         if self.window is not None:
             if self._click_through:
                 self._apply_geometry()
@@ -616,6 +626,7 @@ class LinuxOverlayController:
             "visible": self._visible and not self._hidden_by_focus,
             "mode": self._mode,
             "click_through": self._click_through,
+            "keyboard": self.keyboard_mode(),
             "opacity": self._opacity,
             "backend": self.backend_name,
         }
@@ -883,7 +894,9 @@ class GtkOverlayWindow:
         self.ucm = ucm
 
         webview = WebKit2.WebView.new_with_user_content_manager(ucm)
-        webview.set_background_color(Gdk.RGBA(0, 0, 0, 0))
+        # Opaque on purpose: WebKitGTK (2.54, software rendering) keeps only the repainted rects of a transparent
+        # view, so after every hover or click everything else in the HUD vanished. Same for window opacity < 1.
+        webview.set_background_color(Gdk.RGBA(*HUD_BACKGROUND_RGB, 1.0))
         settings = webview.get_settings()
         settings.set_enable_developer_extras(bool(debug))
         settings.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
@@ -942,9 +955,6 @@ class GtkOverlayWindow:
     def hide(self) -> None:
         self.call(self.win.hide)
 
-    def set_opacity(self, opacity: float) -> None:
-        self.call(self.win.set_opacity, float(opacity))
-
     def _apply_input_region(self) -> None:
         if self.win.get_window() is None:
             return
@@ -955,13 +965,23 @@ class GtkOverlayWindow:
         self._click_through = bool(enabled)
         self.call(self._apply_input_region)
 
-    def set_keyboard_interactive(self, interactive: bool) -> None:
-        if self.layer is None:
-            self.call(self.win.set_accept_focus, bool(interactive))
-            return
-        L = self.layer
-        mode = L.KeyboardMode.ON_DEMAND if interactive else L.KeyboardMode.NONE
-        self.call(L.set_keyboard_mode, self.win, mode)
+    def set_keyboard_mode(self, mode: str) -> None:
+        """`exclusive` takes the keyboard (and with it the pointer) from the focused game, `none` gives it back."""
+        grab = mode == "exclusive"
+
+        def _do() -> None:
+            if self.layer is None:
+                self.win.set_accept_focus(grab)
+                if grab:
+                    self.win.present()
+                return
+            L = self.layer
+            wanted = L.KeyboardMode.EXCLUSIVE if grab else L.KeyboardMode.NONE
+            if L.get_keyboard_mode(self.win) != wanted:
+                L.set_keyboard_mode(self.win, wanted)
+                logger.info("Layer keyboard mode -> %s", mode)
+
+        self.call(_do)
 
     def run_js(self, js: str, callback: Callable[[str | None], None] | None = None) -> None:
         def _do() -> None:
@@ -1216,7 +1236,7 @@ def _schedule_smoke(
             controller.set_click_through(False)  # None input shape
             checks["click_through_off"] = not controller._click_through
             controller.set_opacity(0.8)
-            checks["opacity"] = abs(window.win.get_opacity() - 0.8) < 0.01
+            checks["opacity"] = window.win.get_opacity() == 1.0  # see set_background_color
             controller.set_mode("compare")
             controller.set_mode("mini")
         except Exception as exc:
@@ -1239,10 +1259,10 @@ def _schedule_smoke(
                 "page_loaded": window.load_finished and not window.load_failed,
                 "bridge_roundtrip": bridge_roundtrip and abs(controller._opacity - 0.7) < 0.01,
                 "click_through_toggle": bool(checks.get("click_through_on") and checks.get("click_through_off")),
-                "opacity_applied": bool(checks.get("opacity")),
+                "window_opaque": bool(checks.get("opacity")),
                 "no_errors": not checks.get("errors"),
             }
-            required = ["window_mapped", "page_loaded", "bridge_roundtrip", "click_through_toggle", "opacity_applied", "no_errors"]
+            required = ["window_mapped", "page_loaded", "bridge_roundtrip", "click_through_toggle", "window_opaque", "no_errors"]
             if args.require_layer_shell:
                 required += ["layer_shell_supported", "layer_shell_initialized"]
             results.update(
